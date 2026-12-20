@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:integration
+      - name: Verify package.json and plugin.json versions match
+        run: |
+          node -e "
+            const pkg = require('./package.json');
+            const plugin = require('./plugin.json');
+            if (pkg.version !== plugin.version) {
+              console.error('Version mismatch:', pkg.version, plugin.version);
+              process.exit(1);
+            }
+          "
+      - name: Verify dist/index.mjs is up to date
+        run: git diff --exit-code dist/index.mjs
