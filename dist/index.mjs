@@ -60678,6 +60678,7 @@ function createOtelRuntime(options) {
 	const innerExporter = options.customExporter ?? new import_src$3.OTLPTraceExporter({
 		url,
 		headers: { Authorization: `Basic ${auth}` },
+		compression: CompressionAlgorithm.GZIP,
 		timeoutMillis: 3e4
 	});
 	const checkedExporter = new CheckedSpanExporter(innerExporter);
@@ -60689,7 +60690,7 @@ function createOtelRuntime(options) {
 		baseUrl: options.baseUrl,
 		environment: options.environment,
 		release: options.release,
-		flushAt: 50,
+		flushAt: 15,
 		flushInterval: 60,
 		mediaUploadEnabled: false
 	});
