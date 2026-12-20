@@ -235,4 +235,116 @@ describe('delivery engine', () => {
     expect(q.listItems()).toHaveLength(1);
     expect(q.listDlq()).toHaveLength(0);
   });
+
+  it('checkpoints state per-turn when a later turn fails mid-batch', async () => {
+    const dataDir = makeTempDir();
+    const transcriptDir = makeTempDir();
+    const env = { LANGFUSE_PUBLIC_KEY: 'pk', LANGFUSE_SECRET_KEY: 'sk' };
+
+    const multiTurnPath = path.join(transcriptDir, 'conv-multi.jsonl');
+    fs.writeFileSync(
+      multiTurnPath,
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          created_at: '2026-12-10T10:00:00Z',
+          content: '<USER_REQUEST>\nTurn 1\n</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-10T10:00:01Z',
+          model: 'gemini-4-flash',
+          content: 'Reply 1',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'USER_INPUT',
+          created_at: '2026-12-10T10:00:02Z',
+          content: '<USER_REQUEST>\nTurn 2\n</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-10T10:00:03Z',
+          model: 'gemini-4-flash',
+          content: 'Reply 2',
+        }),
+      ].join('\n'),
+    );
+
+    const q = new DeliveryQueue(dataDir);
+    q.enqueue({
+      conversationId: 'conv-multi',
+      hookEventName: 'Stop',
+      transcriptPath: multiTurnPath,
+    });
+
+    const exportedInputs: string[] = [];
+    let callCount = 0;
+    const res1 = await runWorker({
+      pluginDataDir: dataDir,
+      pluginVersion: '0.1.0',
+      ignoreBackoff: true,
+      env,
+      exporterFactory: () => ({
+        async exportTurn(turn) {
+          callCount++;
+          if (callCount === 1) {
+            exportedInputs.push(turn.userInput);
+            return {
+              ok: true,
+              statusCode: 200,
+              retryable: false,
+              authError: false,
+              badPayload: false,
+              exportedCount: 2,
+            };
+          }
+          return {
+            ok: false,
+            statusCode: 503,
+            retryable: true,
+            authError: false,
+            badPayload: false,
+            errorMessage: 'Timeout on turn 2',
+            exportedCount: 0,
+          };
+        },
+        async shutdown() {},
+      }),
+    });
+
+    expect(res1.retried).toBe(1);
+    expect(exportedInputs).toEqual(['Turn 1']);
+    // Turn 1 was checkpointed even though Turn 2 failed
+    expect(new StateStore(dataDir).getState('conv-multi').lastStepIndex).toBe(1);
+
+    // Retry only exports Turn 2
+    const res2 = await runWorker({
+      pluginDataDir: dataDir,
+      pluginVersion: '0.1.0',
+      ignoreBackoff: true,
+      env,
+      exporterFactory: () => ({
+        async exportTurn(turn) {
+          exportedInputs.push(turn.userInput);
+          return {
+            ok: true,
+            statusCode: 200,
+            retryable: false,
+            authError: false,
+            badPayload: false,
+            exportedCount: 2,
+          };
+        },
+        async shutdown() {},
+      }),
+    });
+
+    expect(res2.succeeded).toBe(1);
+    expect(exportedInputs).toEqual(['Turn 1', 'Turn 2']);
+    expect(new StateStore(dataDir).getState('conv-multi').lastStepIndex).toBe(3);
+  });
 });

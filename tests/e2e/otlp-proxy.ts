@@ -30,10 +30,16 @@ export class OtlpProxyServer {
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', async () => {
         const buf = Buffer.concat(chunks);
-        const decodedText =
-          req.headers['content-encoding'] === 'gzip'
-            ? zlib.gunzipSync(buf).toString('utf8')
-            : buf.toString('utf8');
+        const encoding = String(req.headers['content-encoding'] ?? '').toLowerCase();
+        let decodedText: string;
+        try {
+          decodedText =
+            encoding.includes('gzip') && buf.length > 0
+              ? zlib.gunzipSync(buf).toString('utf8')
+              : buf.toString('utf8');
+        } catch {
+          decodedText = buf.toString('utf8');
+        }
         this.requests.push({
           url: req.url ?? '',
           headers: req.headers,
@@ -57,6 +63,9 @@ export class OtlpProxyServer {
               method: req.method,
               headers: {
                 'content-type': req.headers['content-type'] ?? 'application/x-protobuf',
+                ...(req.headers['content-encoding']
+                  ? { 'content-encoding': String(req.headers['content-encoding']) }
+                  : {}),
                 ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
               },
               body: buf,

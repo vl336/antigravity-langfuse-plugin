@@ -337,8 +337,9 @@ export async function runWorker(options: WorkerOptions): Promise<WorkerSummary> 
               }
 
               recordSubagentLinks(enriched, stateStore);
-              if (rawTurn.lastStepIndex > convState.lastStepIndex) {
-                convState.lastStepIndex = rawTurn.lastStepIndex;
+              const checkpointStep = Math.min(rawTurn.lastStepIndex, parsed.lastValidStepIndex);
+              if (checkpointStep > convState.lastStepIndex) {
+                convState.lastStepIndex = checkpointStep;
                 stateStore.saveState(convState);
               }
             }
@@ -358,7 +359,7 @@ export async function runWorker(options: WorkerOptions): Promise<WorkerSummary> 
         await exporter.shutdown();
       }
     },
-    { timeoutMs: 60_000, staleTtlMs: 120_000 },
+    { timeoutMs: 60_000, staleTtlMs: 300_000 },
   );
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('Timed out acquiring lock:')) {

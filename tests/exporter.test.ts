@@ -235,4 +235,53 @@ describe('exporter & parent-context', () => {
 
     await exporter.shutdown();
   });
+
+  it('aggregates multi-batch exports (>15 spans) and fails if any batch fails', async () => {
+    let batchNum = 0;
+    const partialFailExporter: SpanExporter = {
+      export(_spans: ReadableSpan[], cb: (result: ExportResult) => void) {
+        batchNum++;
+        if (batchNum === 1) {
+          cb({ code: ExportResultCode.SUCCESS });
+        } else {
+          const err = Object.assign(new Error('HTTP 503'), { code: 503 });
+          cb({ code: ExportResultCode.FAILED, error: err });
+        }
+      },
+      shutdown: async () => {},
+    };
+
+    const runtime = createOtelRuntime({
+      publicKey: 'pk',
+      secretKey: 'sk',
+      baseUrl: 'https://cloud.langfuse.com',
+      customExporter: partialFailExporter,
+    });
+    const exporter = new LangfuseTraceExporter(runtime, {
+      traceReasoningSpan: false,
+      pluginVersion: '0.1.0',
+      env: {},
+    });
+
+    const bigTurn = makeSampleTurn();
+    bigTurn.toolCalls = Array.from({ length: 18 }, (_, i) => ({
+      stepIndex: 10 + i,
+      name: 'run_command',
+      displayName: 'run_command',
+      kind: 'standard' as const,
+      originalChars: 4,
+      truncated: false,
+      startMs: 1_700_000_001_000 + i * 10,
+      endMs: 1_700_000_001_005 + i * 10,
+      output: 'ok',
+    }));
+
+    const out = await exporter.exportTurn(bigTurn);
+    expect(batchNum).toBeGreaterThanOrEqual(2);
+    expect(out.ok).toBe(false);
+    expect(out.retryable).toBe(true);
+    expect(out.statusCode).toBe(503);
+
+    await exporter.shutdown();
+  });
 });
