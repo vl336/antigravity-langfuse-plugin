@@ -114,18 +114,21 @@ describe('exporter & parent-context', () => {
     const turn = makeSampleTurn();
     const outcome = await exporter.exportTurn(turn);
     expect(outcome.ok).toBe(true);
-    expect(outcome.exportedCount).toBe(6); // agent, generation, reasoning, tool, checkpoint, event
+    expect(outcome.exportedCount).toBe(5); // generation, reasoning, tool, checkpoint, event (no redundant root agent)
 
     const spans = memory.getFinishedSpans();
     const traceIds = new Set(spans.map((s) => s.spanContext().traceId));
     expect(traceIds.size).toBe(1);
     expect(traceIds.has(deriveTraceId('antigravity:conv-exp-1:0'))).toBe(true);
 
-    const rootSpan = spans.find((s) => s.name === 'Run tests');
-    expect(rootSpan?.attributes['langfuse.observation.type']).toBe('agent');
-    expect(rootSpan?.attributes['session.id']).toBe('conv-exp-1');
-    expect(rootSpan?.attributes['user.id']).toBe('dev@example.com');
-    expect(rootSpan?.attributes['langfuse.internal.as_root']).toBe(true);
+    expect(spans.some((s) => s.attributes['langfuse.observation.type'] === 'agent')).toBe(false);
+    const firstSpan = spans.find((s) => s.name === 'LLM');
+    expect(firstSpan?.attributes['langfuse.observation.type']).toBe('generation');
+    expect(firstSpan?.attributes['session.id']).toBe('conv-exp-1');
+    expect(firstSpan?.attributes['user.id']).toBe('dev@example.com');
+    expect(firstSpan?.attributes['langfuse.internal.as_root']).toBe(true);
+    expect(firstSpan?.attributes['langfuse.trace.input']).toContain('Run tests');
+    expect(firstSpan?.attributes['langfuse.trace.output']).toBe('"Done"');
 
     await exporter.shutdown();
   });
@@ -152,9 +155,9 @@ describe('exporter & parent-context', () => {
     expect(outcome.ok).toBe(true);
 
     const spans = memory.getFinishedSpans();
-    const rootSpan = spans.find((s) => s.name === 'Run tests');
-    expect(rootSpan?.spanContext().traceId).toBe(externalTraceId);
-    expect(rootSpan?.attributes['langfuse.internal.as_root']).toBe(false);
+    const firstSpan = spans.find((s) => s.name === 'LLM');
+    expect(firstSpan?.spanContext().traceId).toBe(externalTraceId);
+    expect(firstSpan?.attributes['langfuse.internal.as_root']).toBe(false);
 
     await exporter.shutdown();
   });
