@@ -3,6 +3,7 @@ import { setLangfuseTracerProvider } from '@langfuse/tracing';
 import { context, trace } from '@opentelemetry/api';
 import { ExportResultCode, type ExportResult } from '@opentelemetry/core';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import { CompressionAlgorithm } from '@opentelemetry/otlp-exporter-base';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
   RandomIdGenerator,
@@ -156,7 +157,8 @@ export function createOtelRuntime(options: {
       headers: {
         Authorization: `Basic ${auth}`,
       },
-      timeoutMillis: 10_000,
+      compression: CompressionAlgorithm.GZIP,
+      timeoutMillis: 30_000,
     });
 
   const checkedExporter = new CheckedSpanExporter(innerExporter);
@@ -169,7 +171,7 @@ export function createOtelRuntime(options: {
     baseUrl: options.baseUrl,
     environment: options.environment,
     release: options.release,
-    flushAt: 50,
+    flushAt: 15,
     flushInterval: 60,
     mediaUploadEnabled: false,
   });

@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import zlib from 'node:zlib';
 
 export type ProxyMode = 'ok' | '503' | '401' | 'forward';
 
@@ -29,11 +30,21 @@ export class OtlpProxyServer {
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', async () => {
         const buf = Buffer.concat(chunks);
+        const encoding = String(req.headers['content-encoding'] ?? '').toLowerCase();
+        let decodedText: string;
+        try {
+          decodedText =
+            encoding.includes('gzip') && buf.length > 0
+              ? zlib.gunzipSync(buf).toString('utf8')
+              : buf.toString('utf8');
+        } catch {
+          decodedText = buf.toString('utf8');
+        }
         this.requests.push({
           url: req.url ?? '',
           headers: req.headers,
           bodyBytes: buf.length,
-          bodyText: buf.toString('utf8'),
+          bodyText: decodedText,
         });
 
         if (this.mode === '503') {
@@ -52,6 +63,9 @@ export class OtlpProxyServer {
               method: req.method,
               headers: {
                 'content-type': req.headers['content-type'] ?? 'application/x-protobuf',
+                ...(req.headers['content-encoding']
+                  ? { 'content-encoding': String(req.headers['content-encoding']) }
+                  : {}),
                 ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
               },
               body: buf,

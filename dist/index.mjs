@@ -60678,7 +60678,8 @@ function createOtelRuntime(options) {
 	const innerExporter = options.customExporter ?? new import_src$3.OTLPTraceExporter({
 		url,
 		headers: { Authorization: `Basic ${auth}` },
-		timeoutMillis: 1e4
+		compression: CompressionAlgorithm.GZIP,
+		timeoutMillis: 3e4
 	});
 	const checkedExporter = new CheckedSpanExporter(innerExporter);
 	const idGenerator = new DeterministicIdGenerator();
@@ -60689,7 +60690,7 @@ function createOtelRuntime(options) {
 		baseUrl: options.baseUrl,
 		environment: options.environment,
 		release: options.release,
-		flushAt: 50,
+		flushAt: 15,
 		flushInterval: 60,
 		mediaUploadEnabled: false
 	});
@@ -61414,6 +61415,11 @@ async function runWorker(options) {
 								break;
 							}
 							recordSubagentLinks(enriched, stateStore);
+							const checkpointStep = Math.min(rawTurn.lastStepIndex, parsed.lastValidStepIndex);
+							if (checkpointStep > convState.lastStepIndex) {
+								convState.lastStepIndex = checkpointStep;
+								stateStore.saveState(convState);
+							}
 						}
 						if (allOk) {
 							stateStore.saveState({
@@ -61430,8 +61436,8 @@ async function runWorker(options) {
 				await exporter.shutdown();
 			}
 		}, {
-			timeoutMs: 3e4,
-			staleTtlMs: 12e4
+			timeoutMs: 6e4,
+			staleTtlMs: 3e5
 		});
 	} catch (err) {
 		if (err instanceof Error && err.message.startsWith("Timed out acquiring lock:")) {
