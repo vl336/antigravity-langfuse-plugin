@@ -80,6 +80,36 @@ describe('config resolver', () => {
     expect(warnings.some((w) => w.includes('public_key'))).toBe(true);
   });
 
+  it('falls back to shared fallbackDataDir when PLUGIN_DATA is set to an empty client dir', () => {
+    const clientDir = makeTempDir();
+    const sharedDir = makeTempDir();
+
+    fs.writeFileSync(
+      path.join(sharedDir, '.env'),
+      'LANGFUSE_PUBLIC_KEY=pk-shared\nLANGFUSE_SECRET_KEY=sk-shared\n',
+    );
+    fs.writeFileSync(
+      path.join(sharedDir, 'config.json'),
+      JSON.stringify({ tags: ['shared-tag'], environment: 'shared-env' }),
+    );
+    fs.writeFileSync(
+      path.join(clientDir, 'config.json'),
+      JSON.stringify({ environment: 'client-env' }),
+    );
+
+    const { config, pluginDataDir, fallbackDataDir } = resolveConfig({
+      fallbackDataDir: sharedDir,
+      env: { PLUGIN_DATA: clientDir },
+    });
+
+    expect(pluginDataDir).toBe(path.resolve(clientDir));
+    expect(fallbackDataDir).toBe(path.resolve(sharedDir));
+    expect(config.public_key).toBe('pk-shared');
+    expect(config.secret_key).toBe('sk-shared');
+    expect(config.environment).toBe('client-env');
+    expect(config.tags).toEqual(['shared-tag']);
+  });
+
   it('matches excluded workspaces cross-platform', () => {
     const dataDir = makeTempDir();
     const { config } = resolveConfig({

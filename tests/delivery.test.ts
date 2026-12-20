@@ -63,6 +63,22 @@ describe('delivery engine', () => {
     expect(fs.existsSync(lockPath)).toBe(false);
   });
 
+  it('logs a warning when Stop hook is skipped due to missing credentials', () => {
+    const dataDir = makeTempDir();
+    const out = handleHookPayload(
+      { conversationId: 'c-nokey', hookEventName: 'Stop' },
+      {
+        bundlePath: 'dist/index.mjs',
+        pluginDataDir: dataDir,
+        env: {},
+      },
+    );
+    expect(out).toEqual({});
+    const logPath = path.join(dataDir, 'logs', 'langfuse.log');
+    expect(fs.existsSync(logPath)).toBe(true);
+    expect(fs.readFileSync(logPath, 'utf8')).toContain('missing LANGFUSE_PUBLIC_KEY or LANGFUSE_SECRET_KEY');
+  });
+
   it('SessionStart injects user_markdown warning on authPaused or >=3 failures', () => {
     const dataDir = makeTempDir();
     const health = new HealthMonitor(dataDir);
