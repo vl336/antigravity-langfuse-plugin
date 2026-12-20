@@ -60678,7 +60678,7 @@ function createOtelRuntime(options) {
 	const innerExporter = options.customExporter ?? new import_src$3.OTLPTraceExporter({
 		url,
 		headers: { Authorization: `Basic ${auth}` },
-		timeoutMillis: 1e4
+		timeoutMillis: 3e4
 	});
 	const checkedExporter = new CheckedSpanExporter(innerExporter);
 	const idGenerator = new DeterministicIdGenerator();
@@ -61414,6 +61414,10 @@ async function runWorker(options) {
 								break;
 							}
 							recordSubagentLinks(enriched, stateStore);
+							if (rawTurn.lastStepIndex > convState.lastStepIndex) {
+								convState.lastStepIndex = rawTurn.lastStepIndex;
+								stateStore.saveState(convState);
+							}
 						}
 						if (allOk) {
 							stateStore.saveState({
@@ -61430,7 +61434,7 @@ async function runWorker(options) {
 				await exporter.shutdown();
 			}
 		}, {
-			timeoutMs: 3e4,
+			timeoutMs: 6e4,
 			staleTtlMs: 12e4
 		});
 	} catch (err) {

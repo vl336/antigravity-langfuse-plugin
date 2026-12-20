@@ -156,7 +156,7 @@ export function createOtelRuntime(options: {
       headers: {
         Authorization: `Basic ${auth}`,
       },
-      timeoutMillis: 10_000,
+      timeoutMillis: 30_000,
     });
 
   const checkedExporter = new CheckedSpanExporter(innerExporter);
