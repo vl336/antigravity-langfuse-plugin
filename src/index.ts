@@ -1,7 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hasValidCredentials, resolveConfig } from './config/resolver.js';
+import {
+  getDefaultPluginDataDir,
+  hasValidCredentials,
+  resolveConfig,
+} from './config/resolver.js';
 import { HealthMonitor } from './delivery/health.js';
 import { DeliveryQueue } from './delivery/queue.js';
 import { handleHookPayload, readPluginVersion, runWorker } from './delivery/runner.js';
@@ -27,13 +32,34 @@ async function runDoctor(args: string[]): Promise<number> {
   const shouldTestTrace = args.includes('--test-trace');
   const asJson = args.includes('--json');
 
-  const { config, pluginDataDir, warnings } = resolveConfig();
+  const { config, pluginDataDir, fallbackDataDir, warnings } = resolveConfig();
   const health = new HealthMonitor(pluginDataDir).read();
   const queue = new DeliveryQueue(pluginDataDir);
   const queueItems = queue.listItems();
   const dlqItems = queue.listDlq();
   const pluginRoot = path.resolve(path.dirname(getBundlePath()), '..');
   const pluginVersion = readPluginVersion(pluginRoot);
+
+  // Discover client-specific PLUGIN_DATA directories used by Antigravity hooks
+  const clientDirs = ['antigravity', 'antigravity-cli', 'antigravity-ide']
+    .map((surface) => ({
+      surface,
+      dir: path.join(os.homedir(), '.gemini', surface, 'plugin_data', 'antigravity-langfuse'),
+    }))
+    .filter((entry) => entry.dir !== pluginDataDir && fs.existsSync(entry.dir))
+    .map((entry) => {
+      const q = new DeliveryQueue(entry.dir);
+      const h = new HealthMonitor(entry.dir).read();
+      return {
+        surface: entry.surface,
+        dir: entry.dir,
+        hasLocalEnv: fs.existsSync(path.join(entry.dir, '.env')),
+        hasLocalConfig: fs.existsSync(path.join(entry.dir, 'config.json')),
+        queueCount: q.listItems().length,
+        dlqCount: q.listDlq().length,
+        health: h,
+      };
+    });
 
   let replayedCount = 0;
   if (shouldReplay) {
@@ -95,6 +121,8 @@ async function runDoctor(args: string[]): Promise<number> {
   const report = {
     pluginVersion,
     pluginDataDir,
+    fallbackDataDir: fallbackDataDir ?? getDefaultPluginDataDir(),
+    pluginDataEnvSet: Boolean(process.env.PLUGIN_DATA),
     enabled: config.enabled,
     hasCredentials: hasValidCredentials(config),
     baseUrl: config.base_url,
@@ -102,6 +130,7 @@ async function runDoctor(args: string[]): Promise<number> {
     queueCount: queueItems.length,
     dlqCount: dlqItems.length,
     health,
+    clientDirs,
     warnings,
     replayedCount,
     drainSummary,
@@ -114,7 +143,8 @@ async function runDoctor(args: string[]): Promise<number> {
     process.stdout.write(
       [
         `Antigravity Langfuse Plugin v${pluginVersion}`,
-        `Data dir:      ${pluginDataDir}`,
+        `Data dir:      ${pluginDataDir}${process.env.PLUGIN_DATA ? '' : ' (PLUGIN_DATA unset, using fallback)'}`,
+        ...(fallbackDataDir ? [`Fallback dir:  ${fallbackDataDir}`] : []),
         `Enabled:       ${report.enabled}`,
         `Credentials:   ${report.hasCredentials ? 'configured' : 'MISSING'}`,
         `Base URL:      ${report.baseUrl}`,
@@ -122,6 +152,10 @@ async function runDoctor(args: string[]): Promise<number> {
         `Queue / DLQ:   ${report.queueCount} queued, ${report.dlqCount} in DLQ`,
         `Health:        failures=${health.consecutiveFailures}, authPaused=${health.authPaused}`,
         ...(health.lastError ? [`Last error:    ${health.lastError}`] : []),
+        ...clientDirs.map(
+          (c) =>
+            `Client [${c.surface}]: ${c.dir} (queue=${c.queueCount}, dlq=${c.dlqCount}, failures=${c.health.consecutiveFailures})`,
+        ),
         ...(replayedCount > 0 ? [`Replayed DLQ:  ${replayedCount}`] : []),
         ...(drainSummary ? [`Drain result:  ${JSON.stringify(drainSummary)}`] : []),
         ...(testTraceResult ? [`Test trace:    ${JSON.stringify(testTraceResult)}`] : []),

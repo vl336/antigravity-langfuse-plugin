@@ -49,22 +49,29 @@ export function handleHookPayload(
   },
 ): Record<string, unknown> {
   const wsDir = hookPayload.cwd || hookPayload.workspacePaths?.[0];
-  const { config, pluginDataDir } = resolveConfig({
+  const { config, pluginDataDir, fallbackDataDir } = resolveConfig({
     pluginDataDir: options.pluginDataDir,
     workspaceDir: wsDir,
     env: options.env,
   });
 
-  if (
-    !config.enabled ||
-    (!config.dry_run && !hasValidCredentials(config)) ||
-    isWorkspaceExcluded(config, wsDir)
-  ) {
-    return {};
-  }
-
   const eventName = hookPayload.hookEventName ?? 'Stop';
   const health = new HealthMonitor(pluginDataDir);
+
+  if (!config.enabled) {
+    return {};
+  }
+  if (!config.dry_run && !hasValidCredentials(config)) {
+    health.log(
+      'WARN',
+      `Hook ${eventName} skipped: missing LANGFUSE_PUBLIC_KEY or LANGFUSE_SECRET_KEY (checked ${pluginDataDir}${fallbackDataDir ? ` and fallback ${fallbackDataDir}` : ''})`,
+    );
+    return {};
+  }
+  if (isWorkspaceExcluded(config, wsDir)) {
+    health.log('INFO', `Hook ${eventName} skipped: workspace "${wsDir}" is excluded`);
+    return {};
+  }
 
   if (eventName === 'SessionStart') {
     if (!config.alerts.enabled) return {};
@@ -176,7 +183,7 @@ function recordSubagentLinks(
 }
 
 export async function runWorker(options: WorkerOptions): Promise<WorkerSummary> {
-  const { config, pluginDataDir } = resolveConfig({
+  const { config, pluginDataDir, fallbackDataDir } = resolveConfig({
     pluginDataDir: options.pluginDataDir,
     env: options.env,
   });
@@ -240,6 +247,7 @@ export async function runWorker(options: WorkerOptions): Promise<WorkerSummary> 
             const wsDir = item.hookPayload.cwd || item.hookPayload.workspacePaths?.[0];
             const { config: itemConfig } = resolveConfig({
               pluginDataDir,
+              fallbackDataDir: fallbackDataDir ?? false,
               workspaceDir: wsDir,
               env: options.env,
             });

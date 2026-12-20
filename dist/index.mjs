@@ -1,8 +1,8 @@
 import { createRequire } from "node:module";
 import fs$1 from "node:fs";
+import os from "node:os";
 import path$1 from "node:path";
 import { fileURLToPath } from "node:url";
-import os from "node:os";
 import { execFile, spawn } from "node:child_process";
 import readline from "node:readline";
 import { promisify } from "node:util";
@@ -5598,10 +5598,13 @@ const WorkspaceConfigSchema = object({
 }).strict();
 
 // src/config/resolver.ts
+function getDefaultPluginDataDir() {
+	return path$1.join(os.homedir(), ".gemini", "config", "plugin-data", "antigravity-langfuse");
+}
 function resolvePluginDataDir(env = process.env) {
 	const explicit = env.PLUGIN_DATA?.trim();
 	if (explicit) return path$1.resolve(explicit);
-	return path$1.join(os.homedir(), ".gemini", "config", "plugin-data", "antigravity-langfuse");
+	return getDefaultPluginDataDir();
 }
 function parseDotEnv(content) {
 	const out = {};
@@ -5662,6 +5665,22 @@ function resolveConfig(options = {}) {
 	const baseEnv = options.env ?? process.env;
 	const pluginDataDir = options.pluginDataDir ? path$1.resolve(options.pluginDataDir) : resolvePluginDataDir(baseEnv);
 	const warnings = [];
+	let fallbackDataDir;
+	if (options.fallbackDataDir === false) fallbackDataDir = void 0;
+	else if (typeof options.fallbackDataDir === "string") fallbackDataDir = path$1.resolve(options.fallbackDataDir);
+	else if (!options.pluginDataDir) {
+		const defDir = getDefaultPluginDataDir();
+		if (path$1.resolve(defDir) !== path$1.resolve(pluginDataDir)) fallbackDataDir = defDir;
+	}
+	let fallbackDotEnv = {};
+	if (fallbackDataDir) {
+		const fbEnvPath = path$1.join(fallbackDataDir, ".env");
+		try {
+			if (fs$1.existsSync(fbEnvPath)) fallbackDotEnv = parseDotEnv(fs$1.readFileSync(fbEnvPath, "utf8"));
+		} catch {
+			warnings.push(`Failed to read ${fbEnvPath}`);
+		}
+	}
 	let dotEnv = {};
 	const dotEnvPath = path$1.join(pluginDataDir, ".env");
 	try {
@@ -5670,10 +5689,16 @@ function resolveConfig(options = {}) {
 		warnings.push(`Failed to read ${dotEnvPath}`);
 	}
 	const effectiveEnv = {
+		...fallbackDotEnv,
 		...dotEnv,
 		...baseEnv
 	};
-	const merged = { ...readJsonSafe(path$1.join(pluginDataDir, "config.json")) ?? {} };
+	const fallbackRaw = fallbackDataDir ? readJsonSafe(path$1.join(fallbackDataDir, "config.json")) ?? {} : {};
+	const globalRaw = readJsonSafe(path$1.join(pluginDataDir, "config.json")) ?? {};
+	const merged = {
+		...fallbackRaw,
+		...globalRaw
+	};
 	if (options.workspaceDir) {
 		const wsConfigPath = path$1.join(options.workspaceDir, ".agents", "langfuse.json");
 		const wsRaw = readJsonSafe(wsConfigPath);
@@ -5737,12 +5762,14 @@ function resolveConfig(options = {}) {
 		return {
 			config: retryParsed.success ? retryParsed.data : ConfigSchema.parse({}),
 			pluginDataDir,
+			fallbackDataDir,
 			warnings
 		};
 	}
 	return {
 		config: parsed.data,
 		pluginDataDir,
+		fallbackDataDir,
 		warnings
 	};
 }
@@ -61203,14 +61230,22 @@ var StateStore = class {
 // src/delivery/runner.ts
 function handleHookPayload(hookPayload, options) {
 	const wsDir = hookPayload.cwd || hookPayload.workspacePaths?.[0];
-	const { config, pluginDataDir } = resolveConfig({
+	const { config, pluginDataDir, fallbackDataDir } = resolveConfig({
 		pluginDataDir: options.pluginDataDir,
 		workspaceDir: wsDir,
 		env: options.env
 	});
-	if (!config.enabled || !config.dry_run && !hasValidCredentials(config) || isWorkspaceExcluded(config, wsDir)) return {};
 	const eventName = hookPayload.hookEventName ?? "Stop";
 	const health = new HealthMonitor(pluginDataDir);
+	if (!config.enabled) return {};
+	if (!config.dry_run && !hasValidCredentials(config)) {
+		health.log("WARN", `Hook ${eventName} skipped: missing LANGFUSE_PUBLIC_KEY or LANGFUSE_SECRET_KEY (checked ${pluginDataDir}${fallbackDataDir ? ` and fallback ${fallbackDataDir}` : ""})`);
+		return {};
+	}
+	if (isWorkspaceExcluded(config, wsDir)) {
+		health.log("INFO", `Hook ${eventName} skipped: workspace "${wsDir}" is excluded`);
+		return {};
+	}
 	if (eventName === "SessionStart") {
 		if (!config.alerts.enabled) return {};
 		const status = health.read();
@@ -61281,7 +61316,7 @@ function recordSubagentLinks(turn, stateStore) {
 	}
 }
 async function runWorker(options) {
-	const { config, pluginDataDir } = resolveConfig({
+	const { config, pluginDataDir, fallbackDataDir } = resolveConfig({
 		pluginDataDir: options.pluginDataDir,
 		env: options.env
 	});
@@ -61321,6 +61356,7 @@ async function runWorker(options) {
 						const wsDir = item.hookPayload.cwd || item.hookPayload.workspacePaths?.[0];
 						const { config: itemConfig } = resolveConfig({
 							pluginDataDir,
+							fallbackDataDir: fallbackDataDir ?? false,
 							workspaceDir: wsDir,
 							env: options.env
 						});
@@ -61435,13 +61471,33 @@ async function runDoctor(args) {
 	const shouldReplay = args.includes("--replay");
 	const shouldTestTrace = args.includes("--test-trace");
 	const asJson = args.includes("--json");
-	const { config, pluginDataDir, warnings } = resolveConfig();
+	const { config, pluginDataDir, fallbackDataDir, warnings } = resolveConfig();
 	const health = new HealthMonitor(pluginDataDir).read();
 	const queue = new DeliveryQueue(pluginDataDir);
 	const queueItems = queue.listItems();
 	const dlqItems = queue.listDlq();
 	const pluginRoot = path$1.resolve(path$1.dirname(getBundlePath()), "..");
 	const pluginVersion = readPluginVersion(pluginRoot);
+	const clientDirs = [
+		"antigravity",
+		"antigravity-cli",
+		"antigravity-ide"
+	].map((surface) => ({
+		surface,
+		dir: path$1.join(os.homedir(), ".gemini", surface, "plugin_data", "antigravity-langfuse")
+	})).filter((entry) => entry.dir !== pluginDataDir && fs$1.existsSync(entry.dir)).map((entry) => {
+		const q = new DeliveryQueue(entry.dir);
+		const h = new HealthMonitor(entry.dir).read();
+		return {
+			surface: entry.surface,
+			dir: entry.dir,
+			hasLocalEnv: fs$1.existsSync(path$1.join(entry.dir, ".env")),
+			hasLocalConfig: fs$1.existsSync(path$1.join(entry.dir, "config.json")),
+			queueCount: q.listItems().length,
+			dlqCount: q.listDlq().length,
+			health: h
+		};
+	});
 	let replayedCount = 0;
 	if (shouldReplay) replayedCount = queue.replayDlq();
 	let drainSummary;
@@ -61497,6 +61553,8 @@ async function runDoctor(args) {
 	const report = {
 		pluginVersion,
 		pluginDataDir,
+		fallbackDataDir: fallbackDataDir ?? getDefaultPluginDataDir(),
+		pluginDataEnvSet: Boolean(process.env.PLUGIN_DATA),
 		enabled: config.enabled,
 		hasCredentials: hasValidCredentials(config),
 		baseUrl: config.base_url,
@@ -61504,6 +61562,7 @@ async function runDoctor(args) {
 		queueCount: queueItems.length,
 		dlqCount: dlqItems.length,
 		health,
+		clientDirs,
 		warnings,
 		replayedCount,
 		drainSummary,
@@ -61512,7 +61571,8 @@ async function runDoctor(args) {
 	if (asJson) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 	else process.stdout.write([
 		`Antigravity Langfuse Plugin v${pluginVersion}`,
-		`Data dir:      ${pluginDataDir}`,
+		`Data dir:      ${pluginDataDir}${process.env.PLUGIN_DATA ? "" : " (PLUGIN_DATA unset, using fallback)"}`,
+		...fallbackDataDir ? [`Fallback dir:  ${fallbackDataDir}`] : [],
 		`Enabled:       ${report.enabled}`,
 		`Credentials:   ${report.hasCredentials ? "configured" : "MISSING"}`,
 		`Base URL:      ${report.baseUrl}`,
@@ -61520,6 +61580,7 @@ async function runDoctor(args) {
 		`Queue / DLQ:   ${report.queueCount} queued, ${report.dlqCount} in DLQ`,
 		`Health:        failures=${health.consecutiveFailures}, authPaused=${health.authPaused}`,
 		...health.lastError ? [`Last error:    ${health.lastError}`] : [],
+		...clientDirs.map((c) => `Client [${c.surface}]: ${c.dir} (queue=${c.queueCount}, dlq=${c.dlqCount}, failures=${c.health.consecutiveFailures})`),
 		...replayedCount > 0 ? [`Replayed DLQ:  ${replayedCount}`] : [],
 		...drainSummary ? [`Drain result:  ${JSON.stringify(drainSummary)}`] : [],
 		...testTraceResult ? [`Test trace:    ${JSON.stringify(testTraceResult)}`] : []
