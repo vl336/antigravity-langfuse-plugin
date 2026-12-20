@@ -1,0 +1,36 @@
+{
+  "name": "antigravity-langfuse",
+  "version": "0.1.0",
+  "description": "Native observability plugin for Google Antigravity that traces agent turns, generations, tool calls, MCP calls, skills, and subagents to Langfuse via OpenTelemetry.",
+  "type": "module",
+  "main": "dist/index.mjs",
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run tests/adapter.test.ts tests/config.test.ts tests/delivery.test.ts tests/enrichers.test.ts tests/exporter.test.ts tests/manifest.test.ts tests/redactor.test.ts",
+    "test:integration": "vitest run tests/e2e/integration.test.ts",
+    "test:e2e:langfuse": "vitest run tests/e2e/langfuse-e2e.test.ts",
+    "test:all": "npm run typecheck && npm run test && npm run test:integration"
+  },
+  "dependencies": {
+    "@langfuse/core": "^6.2.0",
+    "@langfuse/otel": "^6.2.0",
+    "@langfuse/tracing": "^6.2.0",
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/core": "^2.0.1",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.214.0",
+    "@opentelemetry/resources": "^2.0.1",
+    "@opentelemetry/sdk-trace-base": "^2.0.1",
+    "@opentelemetry/sdk-trace-node": "^2.0.1",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsdown": "^0.23.10",
+    "typescript": "^5.8.0",
+    "vitest": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

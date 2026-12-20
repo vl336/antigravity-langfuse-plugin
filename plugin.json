@@ -1,0 +1,13 @@
+{
+  "name": "antigravity-langfuse",
+  "displayName": "Langfuse Observability",
+  "version": "0.1.0",
+  "description": "Trace Google Antigravity agent turns, LLM generations, tool calls, MCP servers, skills, and subagents to Langfuse via OpenTelemetry.",
+  "author": "Vladislav Ershov",
+  "repository": "https://github.com/vl336/antigravity-langfuse-plugin",
+  "suggestedPrompts": [
+    "/langfuse-setup",
+    "/langfuse-doctor",
+    "/langfuse-doctor drain"
+  ]
+}

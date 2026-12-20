@@ -1,0 +1,35 @@
+services:
+  langfuse-web:
+    image: langfuse/langfuse:3
+    ports:
+      - "3100:3000"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/postgres
+      NEXTAUTH_SECRET: e2e-nextauth-secret
+      SALT: e2e-salt
+      ENCRYPTION_KEY: 0000000000000000000000000000000000000000000000000000000000000000
+      NEXTAUTH_URL: http://localhost:3100
+      LANGFUSE_INIT_ORG_ID: e2e-org
+      LANGFUSE_INIT_ORG_NAME: E2E Org
+      LANGFUSE_INIT_PROJECT_ID: e2e-project
+      LANGFUSE_INIT_PROJECT_NAME: E2E Project
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-e2e-test
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-e2e-test
+      LANGFUSE_INIT_USER_EMAIL: e2e@example.com
+      LANGFUSE_INIT_USER_NAME: E2E User
+      LANGFUSE_INIT_USER_PASSWORD: e2e-password-123
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
