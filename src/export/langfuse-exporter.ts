@@ -40,21 +40,22 @@ export class LangfuseTraceExporter implements TraceExporter {
     const emitSubtree = (
       t: CanonicalTurn,
       parentCtx: SpanContext | undefined,
-      isRootTurn: boolean,
+      wrapWithAgent: boolean,
     ): void => {
-      const rootSpanId = deriveSpanId(
-        `antigravity:${t.conversationId}:${t.turnStartStep}:agent`,
-      );
-      const rootStart = new Date(t.startMs);
-      const rootEnd = new Date(Math.max(t.endMs, t.startMs + 1));
+      const effectiveTraceId = parentCtx?.traceId ?? traceId;
+      let childParentCtx: SpanContext | undefined = parentCtx;
+      let rootAgentObs: ReturnType<typeof startObservation> | undefined;
 
       const hasError = t.terminationReason === 'ERROR' || Boolean(t.error);
       const isCanceled = t.terminationReason === 'USER_CANCELED';
 
-      const rootObs = this.runtime.idGenerator.withIds(
-        parentCtx?.traceId ?? traceId,
-        rootSpanId,
-        () =>
+      if (wrapWithAgent) {
+        const rootSpanId = deriveSpanId(
+          `antigravity:${t.conversationId}:${t.turnStartStep}:agent`,
+        );
+        const rootStart = new Date(t.startMs);
+
+        rootAgentObs = this.runtime.idGenerator.withIds(effectiveTraceId, rootSpanId, () =>
           startObservation(
             t.traceName,
             {
@@ -76,16 +77,30 @@ export class LangfuseTraceExporter implements TraceExporter {
               parentSpanContext: parentCtx,
             },
           ),
-      );
-
-      if (isRootTurn) {
-        rootObs.otelSpan.setAttribute(
-          LangfuseOtelSpanAttributes.AS_ROOT,
-          externalParent ? false : true,
         );
+        childParentCtx = rootAgentObs.otelSpan.spanContext();
       }
 
-      const rootSpanCtx = rootObs.otelSpan.spanContext();
+      let traceRootAttrsApplied = false;
+      const applyTraceRootAttrs = (otelSpan: ReturnType<typeof startObservation>['otelSpan']) => {
+        if (wrapWithAgent || traceRootAttrsApplied) return;
+        traceRootAttrsApplied = true;
+        otelSpan.setAttribute(LangfuseOtelSpanAttributes.AS_ROOT, externalParent ? false : true);
+        otelSpan.setAttribute(
+          LangfuseOtelSpanAttributes.TRACE_INPUT,
+          JSON.stringify({
+            prompt: t.userInput,
+            ...(t.mentionedSkills.length > 0 ? { skills: t.mentionedSkills } : {}),
+            ...(t.slashCommands.length > 0 ? { slash_commands: t.slashCommands } : {}),
+          }),
+        );
+        if (t.finalOutput !== undefined) {
+          otelSpan.setAttribute(
+            LangfuseOtelSpanAttributes.TRACE_OUTPUT,
+            JSON.stringify(t.finalOutput),
+          );
+        }
+      };
 
       // 1. Generations (+ optional reasoning spans)
       for (const gen of t.generations) {
@@ -95,7 +110,7 @@ export class LangfuseTraceExporter implements TraceExporter {
         const genStart = new Date(gen.startMs);
         const genEnd = new Date(Math.max(gen.endMs, gen.startMs + 1));
 
-        const genObs = this.runtime.idGenerator.withIds(rootSpanCtx.traceId, genSpanId, () =>
+        const genObs = this.runtime.idGenerator.withIds(effectiveTraceId, genSpanId, () =>
           startObservation(
             t.isSubagent ? 'LLM Subagent' : 'LLM',
             {
@@ -122,17 +137,18 @@ export class LangfuseTraceExporter implements TraceExporter {
             {
               asType: 'generation',
               startTime: genStart,
-              parentSpanContext: rootSpanCtx,
+              parentSpanContext: childParentCtx,
             },
           ),
         );
+        applyTraceRootAttrs(genObs.otelSpan);
 
         if (this.options.traceReasoningSpan && gen.thinking) {
           const reasonSpanId = deriveSpanId(
             `antigravity:${t.conversationId}:${gen.stepIndex}:reasoning`,
           );
           const reasonObs = this.runtime.idGenerator.withIds(
-            rootSpanCtx.traceId,
+            effectiveTraceId,
             reasonSpanId,
             () =>
               startObservation(
@@ -181,7 +197,7 @@ export class LangfuseTraceExporter implements TraceExporter {
         if (tc.skillName) toolMeta['ag.skill_name'] = tc.skillName;
         if (tc.skillPath) toolMeta['ag.skill_path'] = tc.skillPath;
 
-        const toolObs = this.runtime.idGenerator.withIds(rootSpanCtx.traceId, toolSpanId, () =>
+        const toolObs = this.runtime.idGenerator.withIds(effectiveTraceId, toolSpanId, () =>
           startObservation(
             tc.displayName,
             {
@@ -195,13 +211,14 @@ export class LangfuseTraceExporter implements TraceExporter {
             {
               asType: 'tool',
               startTime: tcStart,
-              parentSpanContext: rootSpanCtx,
+              parentSpanContext: childParentCtx,
             },
           ),
         );
+        applyTraceRootAttrs(toolObs.otelSpan);
 
         if (tc.subagentRef?.childTurn) {
-          emitSubtree(tc.subagentRef.childTurn, toolObs.otelSpan.spanContext(), false);
+          emitSubtree(tc.subagentRef.childTurn, toolObs.otelSpan.spanContext(), true);
         }
 
         toolObs.end(tcEnd);
@@ -212,7 +229,7 @@ export class LangfuseTraceExporter implements TraceExporter {
         const cpSpanId = deriveSpanId(
           `antigravity:${t.conversationId}:${cp.stepIndex}:checkpoint`,
         );
-        const cpObs = this.runtime.idGenerator.withIds(rootSpanCtx.traceId, cpSpanId, () =>
+        const cpObs = this.runtime.idGenerator.withIds(effectiveTraceId, cpSpanId, () =>
           startObservation(
             'checkpoint',
             {
@@ -225,10 +242,11 @@ export class LangfuseTraceExporter implements TraceExporter {
             {
               asType: 'span',
               startTime: new Date(cp.startMs),
-              parentSpanContext: rootSpanCtx,
+              parentSpanContext: childParentCtx,
             },
           ),
         );
+        applyTraceRootAttrs(cpObs.otelSpan);
         cpObs.end(new Date(Math.max(cp.endMs, cp.startMs + 1)));
       }
 
@@ -237,7 +255,7 @@ export class LangfuseTraceExporter implements TraceExporter {
         const evSpanId = deriveSpanId(
           `antigravity:${t.conversationId}:${ev.stepIndex}:event`,
         );
-        this.runtime.idGenerator.withIds(rootSpanCtx.traceId, evSpanId, () =>
+        const evObs = this.runtime.idGenerator.withIds(effectiveTraceId, evSpanId, () =>
           startObservation(
             ev.kind,
             {
@@ -253,13 +271,44 @@ export class LangfuseTraceExporter implements TraceExporter {
             {
               asType: 'event',
               startTime: new Date(ev.timestampMs),
-              parentSpanContext: rootSpanCtx,
+              parentSpanContext: childParentCtx,
             },
           ),
         );
+        applyTraceRootAttrs(evObs.otelSpan);
       }
 
-      rootObs.end(rootEnd);
+      // 5. Fallback event if a root turn had zero observations (e.g. USER_CANCELED with 0 steps)
+      if (!wrapWithAgent && !traceRootAttrsApplied) {
+        const fallbackSpanId = deriveSpanId(
+          `antigravity:${t.conversationId}:${t.turnStartStep}:turn`,
+        );
+        const fallbackObs = this.runtime.idGenerator.withIds(
+          effectiveTraceId,
+          fallbackSpanId,
+          () =>
+            startObservation(
+              t.terminationReason ? t.terminationReason.toLowerCase() : 'turn',
+              {
+                output: t.finalOutput,
+                level: hasError ? 'ERROR' : isCanceled ? 'WARNING' : 'DEFAULT',
+                ...(t.error ? { statusMessage: t.error } : {}),
+                metadata: t.metadata,
+                environment,
+              },
+              {
+                asType: 'event',
+                startTime: new Date(t.startMs),
+                parentSpanContext: childParentCtx,
+              },
+            ),
+        );
+        applyTraceRootAttrs(fallbackObs.otelSpan);
+      }
+
+      if (rootAgentObs) {
+        rootAgentObs.end(new Date(Math.max(t.endMs, t.startMs + 1)));
+      }
     };
 
     const initialParent: SpanContext | undefined =
@@ -288,7 +337,7 @@ export class LangfuseTraceExporter implements TraceExporter {
             }),
       },
       () => {
-        emitSubtree(turn, initialParent, !isChildIncremental);
+        emitSubtree(turn, initialParent, Boolean(turn.isSubagent || isChildIncremental));
       },
     );
 
