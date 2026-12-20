@@ -10,8 +10,13 @@ import {
 
 export interface ResolveConfigOptions {
   pluginDataDir?: string;
+  fallbackDataDir?: string | false;
   workspaceDir?: string;
   env?: Record<string, string | undefined>;
+}
+
+export function getDefaultPluginDataDir(): string {
+  return path.join(os.homedir(), '.gemini', 'config', 'plugin-data', 'antigravity-langfuse');
 }
 
 export function resolvePluginDataDir(
@@ -21,7 +26,7 @@ export function resolvePluginDataDir(
   if (explicit) {
     return path.resolve(explicit);
   }
-  return path.join(os.homedir(), '.gemini', 'config', 'plugin-data', 'antigravity-langfuse');
+  return getDefaultPluginDataDir();
 }
 
 export function parseDotEnv(content: string): Record<string, string> {
@@ -118,6 +123,7 @@ export function sanitizeEnvironmentName(raw: string | undefined): string | undef
 export function resolveConfig(options: ResolveConfigOptions = {}): {
   config: PluginConfig;
   pluginDataDir: string;
+  fallbackDataDir?: string;
   warnings: string[];
 } {
   const baseEnv = options.env ?? process.env;
@@ -126,7 +132,33 @@ export function resolveConfig(options: ResolveConfigOptions = {}): {
     : resolvePluginDataDir(baseEnv);
   const warnings: string[] = [];
 
-  // 1. Load PLUGIN_DATA/.env as fallback env vars (process env wins over .env)
+  // Determine shared fallback dir (~/.gemini/config/plugin-data/antigravity-langfuse)
+  // When options.pluginDataDir is explicitly passed (e.g. unit tests), skip host fallback unless explicitly provided.
+  let fallbackDataDir: string | undefined;
+  if (options.fallbackDataDir === false) {
+    fallbackDataDir = undefined;
+  } else if (typeof options.fallbackDataDir === 'string') {
+    fallbackDataDir = path.resolve(options.fallbackDataDir);
+  } else if (!options.pluginDataDir) {
+    const defDir = getDefaultPluginDataDir();
+    if (path.resolve(defDir) !== path.resolve(pluginDataDir)) {
+      fallbackDataDir = defDir;
+    }
+  }
+
+  // 1. Load .env (fallback dir < primary PLUGIN_DATA/.env < process env)
+  let fallbackDotEnv: Record<string, string> = {};
+  if (fallbackDataDir) {
+    const fbEnvPath = path.join(fallbackDataDir, '.env');
+    try {
+      if (fs.existsSync(fbEnvPath)) {
+        fallbackDotEnv = parseDotEnv(fs.readFileSync(fbEnvPath, 'utf8'));
+      }
+    } catch {
+      warnings.push(`Failed to read ${fbEnvPath}`);
+    }
+  }
+
   let dotEnv: Record<string, string> = {};
   const dotEnvPath = path.join(pluginDataDir, '.env');
   try {
@@ -136,11 +168,18 @@ export function resolveConfig(options: ResolveConfigOptions = {}): {
   } catch {
     warnings.push(`Failed to read ${dotEnvPath}`);
   }
-  const effectiveEnv: Record<string, string | undefined> = { ...dotEnv, ...baseEnv };
+  const effectiveEnv: Record<string, string | undefined> = {
+    ...fallbackDotEnv,
+    ...dotEnv,
+    ...baseEnv,
+  };
 
-  // 2. Global PLUGIN_DATA/config.json
+  // 2. Global config.json (fallback dir < primary PLUGIN_DATA/config.json)
+  const fallbackRaw = fallbackDataDir
+    ? (readJsonSafe(path.join(fallbackDataDir, 'config.json')) ?? {})
+    : {};
   const globalRaw = readJsonSafe(path.join(pluginDataDir, 'config.json')) ?? {};
-  const merged: Record<string, unknown> = { ...globalRaw };
+  const merged: Record<string, unknown> = { ...fallbackRaw, ...globalRaw };
 
   // 3. Workspace <workspace>/.agents/langfuse.json (safe non-routing fields only)
   if (options.workspaceDir) {
@@ -238,6 +277,7 @@ export function resolveConfig(options: ResolveConfigOptions = {}): {
     return {
       config: retryParsed.success ? retryParsed.data : ConfigSchema.parse({}),
       pluginDataDir,
+      fallbackDataDir,
       warnings,
     };
   }
@@ -245,6 +285,7 @@ export function resolveConfig(options: ResolveConfigOptions = {}): {
   return {
     config: parsed.data,
     pluginDataDir,
+    fallbackDataDir,
     warnings,
   };
 }
