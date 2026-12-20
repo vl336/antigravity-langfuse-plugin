@@ -202,4 +202,37 @@ describe('exporter & parent-context', () => {
     expect(out503.authError).toBe(false);
     await exp503.shutdown();
   });
+
+  it('preserves parent traceName/metadata on incremental child subagent export', async () => {
+    const memory = new InMemorySpanExporter();
+    const runtime = createOtelRuntime({
+      publicKey: 'pk',
+      secretKey: 'sk',
+      baseUrl: 'https://cloud.langfuse.com',
+      customExporter: memory,
+    });
+
+    const exporter = new LangfuseTraceExporter(runtime, {
+      traceReasoningSpan: false,
+      pluginVersion: '0.1.0',
+      env: {},
+    });
+
+    const childTurn = makeSampleTurn();
+    childTurn.parentTraceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    childTurn.parentSessionId = 'parent-session-1';
+    childTurn.parentSpanId = '00f067aa0ba902b7';
+    childTurn.traceName = 'Antigravity Subagent Turn (Researcher)';
+
+    const out = await exporter.exportTurn(childTurn);
+    expect(out.ok).toBe(true);
+
+    const spans = memory.getFinishedSpans();
+    const rootSpan = spans.find((s) => s.name === 'Antigravity Subagent Turn (Researcher)');
+    expect(rootSpan?.spanContext().traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
+    expect(rootSpan?.attributes['session.id']).toBe('parent-session-1');
+    expect(rootSpan?.attributes['langfuse.trace.name']).toBeUndefined();
+
+    await exporter.shutdown();
+  });
 });

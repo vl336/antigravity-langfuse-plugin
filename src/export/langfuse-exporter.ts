@@ -34,7 +34,8 @@ export class LangfuseTraceExporter implements TraceExporter {
       externalParent?.traceId ??
       deriveTraceId(`antigravity:${turn.conversationId}:${turn.turnStartStep}`);
     const sessionId = turn.parentSessionId ?? turn.conversationId;
-    const environment = this.options.environment || turn.surface;
+    const environment =
+      turn.metadata['ag.environment'] || this.options.environment || turn.surface;
 
     const emitSubtree = (
       t: CanonicalTurn,
@@ -272,17 +273,22 @@ export class LangfuseTraceExporter implements TraceExporter {
           }
         : undefined);
 
+    const isChildIncremental = Boolean(turn.parentTraceId);
     propagateAttributes(
       {
         userId: turn.userId,
         sessionId,
         tags: turn.tags,
-        metadata: turn.metadata,
         version: this.options.pluginVersion,
-        traceName: turn.traceName,
+        ...(isChildIncremental
+          ? {}
+          : {
+              metadata: turn.metadata,
+              traceName: turn.traceName,
+            }),
       },
       () => {
-        emitSubtree(turn, initialParent, !turn.parentTraceId);
+        emitSubtree(turn, initialParent, !isChildIncremental);
       },
     );
 

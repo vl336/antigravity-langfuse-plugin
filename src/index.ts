@@ -32,7 +32,8 @@ async function runDoctor(args: string[]): Promise<number> {
   const queue = new DeliveryQueue(pluginDataDir);
   const queueItems = queue.listItems();
   const dlqItems = queue.listDlq();
-  const pluginVersion = readPluginVersion();
+  const pluginRoot = path.resolve(path.dirname(getBundlePath()), '..');
+  const pluginVersion = readPluginVersion(pluginRoot);
 
   let replayedCount = 0;
   if (shouldReplay) {

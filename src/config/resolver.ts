@@ -163,7 +163,7 @@ export function resolveConfig(options: ResolveConfigOptions = {}): {
         if (ws.tags !== undefined) merged.tags = mergeTags(merged.tags, ws.tags);
         if (ws.metadata !== undefined) merged.metadata = mergeRecords(merged.metadata, ws.metadata);
         if (ws.exclude_workspaces !== undefined) {
-          merged.exclude_workspaces = ws.exclude_workspaces;
+          merged.exclude_workspaces = mergeTags(merged.exclude_workspaces, ws.exclude_workspaces);
         }
         if (ws.trace_reasoning_span !== undefined) {
           merged.trace_reasoning_span = ws.trace_reasoning_span;
@@ -226,9 +226,17 @@ export function resolveConfig(options: ResolveConfigOptions = {}): {
 
   const parsed = ConfigSchema.safeParse(merged);
   if (!parsed.success) {
-    warnings.push(`Config validation fallback to defaults: ${parsed.error.message}`);
+    warnings.push(`Config validation warning: ${parsed.error.message}`);
+    const sanitized: Record<string, unknown> = { ...merged };
+    for (const issue of parsed.error.issues) {
+      const topKey = issue.path[0];
+      if (typeof topKey === 'string') {
+        delete sanitized[topKey];
+      }
+    }
+    const retryParsed = ConfigSchema.safeParse(sanitized);
     return {
-      config: ConfigSchema.parse({}),
+      config: retryParsed.success ? retryParsed.data : ConfigSchema.parse({}),
       pluginDataDir,
       warnings,
     };

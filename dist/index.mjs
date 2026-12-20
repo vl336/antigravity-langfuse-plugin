@@ -5694,7 +5694,7 @@ function resolveConfig(options = {}) {
 				if (ws.environment !== void 0) merged.environment = ws.environment;
 				if (ws.tags !== void 0) merged.tags = mergeTags(merged.tags, ws.tags);
 				if (ws.metadata !== void 0) merged.metadata = mergeRecords(merged.metadata, ws.metadata);
-				if (ws.exclude_workspaces !== void 0) merged.exclude_workspaces = ws.exclude_workspaces;
+				if (ws.exclude_workspaces !== void 0) merged.exclude_workspaces = mergeTags(merged.exclude_workspaces, ws.exclude_workspaces);
 				if (ws.trace_reasoning_span !== void 0) merged.trace_reasoning_span = ws.trace_reasoning_span;
 				if (ws.trace_subagents !== void 0) merged.trace_subagents = ws.trace_subagents;
 				if (ws.max_history_chars !== void 0) merged.max_history_chars = ws.max_history_chars;
@@ -5727,9 +5727,15 @@ function resolveConfig(options = {}) {
 	if (typeof merged.base_url === "string") merged.base_url = merged.base_url.replace(/\/+$/, "");
 	const parsed = ConfigSchema.safeParse(merged);
 	if (!parsed.success) {
-		warnings.push(`Config validation fallback to defaults: ${parsed.error.message}`);
+		warnings.push(`Config validation warning: ${parsed.error.message}`);
+		const sanitized = { ...merged };
+		for (const issue of parsed.error.issues) {
+			const topKey = issue.path[0];
+			if (typeof topKey === "string") delete sanitized[topKey];
+		}
+		const retryParsed = ConfigSchema.safeParse(sanitized);
 		return {
-			config: ConfigSchema.parse({}),
+			config: retryParsed.success ? retryParsed.data : ConfigSchema.parse({}),
 			pluginDataDir,
 			warnings
 		};
@@ -6137,11 +6143,11 @@ function extractUsage(step) {
 }
 function isSkillDocRead(toolName, args) {
 	if (toolName !== "read_file" && toolName !== "view_file") return false;
-	return (typeof args?.Path === "string" ? args.Path : typeof args?.path === "string" ? args.path : "").replace(/\\/g, "/").toLowerCase().endsWith("/skill.md");
+	return (typeof args?.Path === "string" ? args.Path : typeof args?.path === "string" ? args.path : typeof args?.AbsolutePath === "string" ? args.AbsolutePath : typeof args?.file_path === "string" ? args.file_path : "").replace(/\\/g, "/").toLowerCase().endsWith("/skill.md");
 }
-async function readTranscriptSteps(filePath, afterStepIndex) {
+async function readTranscriptSteps(filePath) {
 	const steps = [];
-	let lastValidStepIndex = afterStepIndex;
+	let lastValidStepIndex = -1;
 	const stream = fs$1.createReadStream(filePath, { encoding: "utf8" });
 	const rl = readline.createInterface({
 		input: stream,
@@ -6160,7 +6166,7 @@ async function readTranscriptSteps(filePath, afterStepIndex) {
 		const step = parsed;
 		if (typeof step.step_index !== "number") continue;
 		if (step.step_index > lastValidStepIndex) lastValidStepIndex = step.step_index;
-		if (step.step_index > afterStepIndex) steps.push(step);
+		steps.push(step);
 	}
 	steps.sort((a, b) => (a.step_index ?? 0) - (b.step_index ?? 0));
 	return {
@@ -6379,22 +6385,22 @@ var AntigravityTranscriptAdapter = class {
 				resolvedTranscriptPath: void 0
 			};
 		}
-		const { steps, lastValidStepIndex } = await readTranscriptSteps(resolvedPath, afterStepIndex);
-		if (steps.length === 0) {
+		const { steps, lastValidStepIndex } = await readTranscriptSteps(resolvedPath);
+		if (steps.filter((s) => (s.step_index ?? -1) > afterStepIndex).length === 0) {
 			if (hookPayload.terminationReason === "USER_CANCELED" || hookPayload.terminationReason === "ERROR") return {
 				turns: [buildCanonicalTurn(Math.max(0, lastValidStepIndex + 1), [], hookPayload, resolvedPath, config)],
-				lastValidStepIndex,
+				lastValidStepIndex: Math.max(afterStepIndex, lastValidStepIndex),
 				resolvedTranscriptPath: resolvedPath
 			};
 			return {
 				turns: [],
-				lastValidStepIndex,
+				lastValidStepIndex: Math.max(afterStepIndex, lastValidStepIndex),
 				resolvedTranscriptPath: resolvedPath
 			};
 		}
 		return {
-			turns: groupStepsIntoTurns(steps, Math.max(0, afterStepIndex + 1)).map((g) => buildCanonicalTurn(g.turnStartStep, g.steps, hookPayload, resolvedPath, config)),
-			lastValidStepIndex,
+			turns: groupStepsIntoTurns(steps, 0).filter((g) => g.steps.some((s) => (s.step_index ?? -1) > afterStepIndex)).map((g) => buildCanonicalTurn(g.turnStartStep, g.steps, hookPayload, resolvedPath, config)),
+			lastValidStepIndex: Math.max(afterStepIndex, lastValidStepIndex),
 			resolvedTranscriptPath: resolvedPath
 		};
 	}
@@ -6504,7 +6510,7 @@ var SkillsEnricher = class {
 		const skills = new Set(turn.mentionedSkills);
 		for (const tc of turn.toolCalls) {
 			if (tc.name !== "read_file" && tc.name !== "view_file") continue;
-			const rawPath = typeof tc.args?.Path === "string" ? tc.args.Path : typeof tc.args?.path === "string" ? tc.args.path : void 0;
+			const rawPath = typeof tc.args?.Path === "string" ? tc.args.Path : typeof tc.args?.path === "string" ? tc.args.path : typeof tc.args?.AbsolutePath === "string" ? tc.args.AbsolutePath : typeof tc.args?.file_path === "string" ? tc.args.file_path : void 0;
 			if (!rawPath) continue;
 			const skillName = extractSkillNameFromPath(rawPath);
 			if (skillName) {
@@ -60551,17 +60557,31 @@ var import_src = require_src$3();
 var import_src$1 = require_src();
 var CheckedSpanExporter = class {
 	inner;
-	lastResult = null;
+	results = [];
 	constructor(inner) {
 		this.inner = inner;
 	}
 	resetLastResult() {
-		this.lastResult = null;
+		this.results = [];
 	}
 	consumeLastResult() {
-		const res = this.lastResult;
-		this.lastResult = null;
-		return res;
+		if (this.results.length === 0) return null;
+		const batch = this.results;
+		this.results = [];
+		const totalSpans = batch.reduce((sum, r) => sum + r.spanCount, 0);
+		const failures = batch.filter((r) => r.code !== import_src$2.ExportResultCode.SUCCESS);
+		if (failures.length === 0) return {
+			code: import_src$2.ExportResultCode.SUCCESS,
+			statusCode: 200,
+			spanCount: totalSpans
+		};
+		const prioritized = failures.find((f) => f.statusCode === 401 || f.statusCode === 403) ?? failures.find((f) => f.statusCode === 400 || f.statusCode === 422) ?? failures[0];
+		return {
+			code: import_src$2.ExportResultCode.FAILED,
+			statusCode: prioritized.statusCode,
+			errorMessage: prioritized.errorMessage,
+			spanCount: totalSpans
+		};
 	}
 	export(spans, resultCallback) {
 		this.inner.export(spans, (result) => {
@@ -60571,16 +60591,16 @@ var CheckedSpanExporter = class {
 				if (typeof errObj.code === "number") statusCode = errObj.code;
 				else if (typeof errObj.statusCode === "number") statusCode = errObj.statusCode;
 				else if (typeof errObj.message === "string") {
-					const m = /\b(400|401|403|404|429|500|502|503|504)\b/.exec(errObj.message);
+					const m = /\b(400|401|403|404|422|429|500|502|503|504)\b/.exec(errObj.message);
 					if (m?.[1]) statusCode = Number.parseInt(m[1], 10);
 				}
 			}
-			this.lastResult = {
+			this.results.push({
 				code: result.code,
 				statusCode: result.code === import_src$2.ExportResultCode.SUCCESS ? 200 : statusCode,
 				errorMessage: result.error?.message,
 				spanCount: spans.length
-			};
+			});
 			resultCallback(result);
 		});
 	}
@@ -60631,7 +60651,7 @@ function createOtelRuntime(options) {
 	const innerExporter = options.customExporter ?? new import_src$3.OTLPTraceExporter({
 		url,
 		headers: { Authorization: `Basic ${auth}` },
-		timeoutMillis: 15e3
+		timeoutMillis: 1e4
 	});
 	const checkedExporter = new CheckedSpanExporter(innerExporter);
 	const idGenerator = new DeterministicIdGenerator();
@@ -60713,7 +60733,7 @@ var LangfuseTraceExporter = class {
 		const externalParent = resolveExternalParentContext(this.options.env);
 		const traceId = turn.parentTraceId ?? externalParent?.traceId ?? deriveTraceId(`antigravity:${turn.conversationId}:${turn.turnStartStep}`);
 		const sessionId = turn.parentSessionId ?? turn.conversationId;
-		const environment = this.options.environment || turn.surface;
+		const environment = turn.metadata["ag.environment"] || this.options.environment || turn.surface;
 		const emitSubtree = (t, parentCtx, isRootTurn) => {
 			const rootSpanId = deriveSpanId(`antigravity:${t.conversationId}:${t.turnStartStep}:agent`);
 			const rootStart = new Date(t.startMs);
@@ -60853,15 +60873,18 @@ var LangfuseTraceExporter = class {
 			traceFlags: 1,
 			isRemote: true
 		} : void 0);
+		const isChildIncremental = Boolean(turn.parentTraceId);
 		propagateAttributes({
 			userId: turn.userId,
 			sessionId,
 			tags: turn.tags,
-			metadata: turn.metadata,
 			version: this.options.pluginVersion,
-			traceName: turn.traceName
+			...isChildIncremental ? {} : {
+				metadata: turn.metadata,
+				traceName: turn.traceName
+			}
 		}, () => {
-			emitSubtree(turn, initialParent, !turn.parentTraceId);
+			emitSubtree(turn, initialParent, !isChildIncremental);
 		});
 		let flushError;
 		try {
@@ -61185,7 +61208,7 @@ function handleHookPayload(hookPayload, options) {
 		workspaceDir: wsDir,
 		env: options.env
 	});
-	if (!config.enabled || !hasValidCredentials(config) || isWorkspaceExcluded(config, wsDir)) return {};
+	if (!config.enabled || !config.dry_run && !hasValidCredentials(config) || isWorkspaceExcluded(config, wsDir)) return {};
 	const eventName = hookPayload.hookEventName ?? "Stop";
 	const health = new HealthMonitor(pluginDataDir);
 	if (eventName === "SessionStart") {
@@ -61269,7 +61292,7 @@ async function runWorker(options) {
 		dlq: 0,
 		authPaused: false
 	};
-	if (!config.enabled || !hasValidCredentials(config)) return summary;
+	if (!config.enabled || !config.dry_run && !hasValidCredentials(config)) return summary;
 	const health = new HealthMonitor(pluginDataDir);
 	if (health.read().authPaused && !options.ignoreBackoff) {
 		summary.authPaused = true;
@@ -61277,107 +61300,117 @@ async function runWorker(options) {
 	}
 	const locksDir = path$1.join(pluginDataDir, "locks");
 	const drainLockPath = path$1.join(locksDir, "drain.lock");
-	await withFileLock(drainLockPath, async () => {
-		const queue = new DeliveryQueue(pluginDataDir);
-		queue.enforceQueueQuota(config.queue.max_age_days, config.queue.max_bytes);
-		const stateStore = new StateStore(pluginDataDir);
-		const adapter = new AntigravityTranscriptAdapter();
-		const allItems = queue.listItems();
-		const now = Date.now();
-		const maxBatch = options.maxItems ?? config.queue.drain_batch_size;
-		const dueItems = allItems.filter((item) => options.ignoreBackoff || item.nextRetryAt <= now).slice(0, maxBatch);
-		if (dueItems.length === 0) return;
-		const exporter = options.exporterFactory?.(config, config.environment) ?? defaultExporterFactory(config, options.pluginVersion, options.env);
-		try {
-			for (const item of dueItems) {
-				if (summary.authPaused) break;
-				const convLockPath = path$1.join(locksDir, `${item.conversationId.replace(/[^a-zA-Z0-9._-]/g, "_")}.lock`);
-				await withFileLock(convLockPath, async () => {
-					summary.processed++;
-					const wsDir = item.hookPayload.cwd || item.hookPayload.workspacePaths?.[0];
-					const { config: itemConfig } = resolveConfig({
-						pluginDataDir,
-						workspaceDir: wsDir,
-						env: options.env
-					});
-					if (!itemConfig.enabled || isWorkspaceExcluded(itemConfig, wsDir)) {
-						queue.remove(item.conversationId);
-						return;
-					}
-					const convState = stateStore.getState(item.conversationId);
-					const parsed = await adapter.parseTurns(item.hookPayload, convState.lastStepIndex, itemConfig);
-					if (parsed.turns.length === 0) {
-						queue.remove(item.conversationId);
-						return;
-					}
-					const redactor = new SecretRedactor(itemConfig.redaction.enabled, itemConfig.redaction.custom_patterns);
-					const subagentLink = stateStore.getSubagentLink(item.conversationId);
-					let allOk = true;
-					for (const rawTurn of parsed.turns) {
-						if (subagentLink) {
-							rawTurn.isSubagent = true;
-							rawTurn.subagentRole = subagentLink.role;
-							rawTurn.subagentType = subagentLink.typeName;
-							rawTurn.parentConversationId = subagentLink.parentConversationId;
-							rawTurn.parentTraceId = subagentLink.parentTraceId;
-							rawTurn.parentSessionId = subagentLink.parentSessionId;
-							rawTurn.parentSpanId = subagentLink.parentSpanId;
-							rawTurn.traceName = subagentLink.role ? `Antigravity Subagent Turn (${subagentLink.role})` : "Antigravity Subagent Turn";
-						}
-						const enriched = await runEnricherPipeline(rawTurn, {
-							config: itemConfig,
+	try {
+		await withFileLock(drainLockPath, async () => {
+			const queue = new DeliveryQueue(pluginDataDir);
+			queue.enforceQueueQuota(config.queue.max_age_days, config.queue.max_bytes);
+			const stateStore = new StateStore(pluginDataDir);
+			const adapter = new AntigravityTranscriptAdapter();
+			const allItems = queue.listItems();
+			const now = Date.now();
+			const maxBatch = options.maxItems ?? config.queue.drain_batch_size;
+			const dueItems = allItems.filter((item) => options.ignoreBackoff || item.nextRetryAt <= now).slice(0, maxBatch);
+			if (dueItems.length === 0) return;
+			const exporter = options.exporterFactory?.(config, config.environment) ?? defaultExporterFactory(config, options.pluginVersion, options.env);
+			try {
+				for (const item of dueItems) {
+					if (summary.authPaused) break;
+					const convLockPath = path$1.join(locksDir, `${item.conversationId.replace(/[^a-zA-Z0-9._-]/g, "_")}.lock`);
+					await withFileLock(convLockPath, async () => {
+						summary.processed++;
+						const wsDir = item.hookPayload.cwd || item.hookPayload.workspacePaths?.[0];
+						const { config: itemConfig } = resolveConfig({
 							pluginDataDir,
-							pluginVersion: options.pluginVersion,
-							hookPayload: item.hookPayload,
-							transcriptAdapter: adapter,
-							visitedConversations: /* @__PURE__ */ new Set([item.conversationId])
+							workspaceDir: wsDir,
+							env: options.env
 						});
-						const redacted = redactor.redactTurn(enriched);
-						const outcome = await exporter.exportTurn(redacted);
-						if (!outcome.ok) {
-							allOk = false;
-							const errMsg = outcome.errorMessage ?? "Export failed";
-							health.log("ERROR", `Export failed for ${item.conversationId}: ${errMsg}`);
-							health.recordFailure(errMsg, outcome.statusCode, outcome.authError);
-							if (outcome.authError) {
-								summary.authPaused = true;
-								queue.markRetry(item, itemConfig.queue.backoff_seconds, errMsg, outcome.statusCode);
-								summary.retried++;
-							} else if (outcome.badPayload) {
-								queue.moveToDlq(item, errMsg);
-								summary.dlq++;
-							} else {
-								queue.markRetry(item, itemConfig.queue.backoff_seconds, errMsg, outcome.statusCode);
-								summary.retried++;
-							}
-							break;
+						if (!itemConfig.enabled || isWorkspaceExcluded(itemConfig, wsDir)) {
+							queue.remove(item.conversationId);
+							return;
 						}
-						recordSubagentLinks(enriched, stateStore);
-					}
-					if (allOk) {
-						stateStore.saveState({
-							...convState,
-							lastStepIndex: parsed.lastValidStepIndex
-						});
-						queue.remove(item.conversationId);
-						health.recordSuccess();
-						summary.succeeded++;
-					}
-				});
+						const convState = stateStore.getState(item.conversationId);
+						const parsed = await adapter.parseTurns(item.hookPayload, convState.lastStepIndex, itemConfig);
+						if (parsed.turns.length === 0) {
+							queue.remove(item.conversationId);
+							return;
+						}
+						const redactor = new SecretRedactor(itemConfig.redaction.enabled, itemConfig.redaction.custom_patterns);
+						const subagentLink = stateStore.getSubagentLink(item.conversationId);
+						let allOk = true;
+						for (const rawTurn of parsed.turns) {
+							if (subagentLink) {
+								rawTurn.isSubagent = true;
+								rawTurn.subagentRole = subagentLink.role;
+								rawTurn.subagentType = subagentLink.typeName;
+								rawTurn.parentConversationId = subagentLink.parentConversationId;
+								rawTurn.parentTraceId = subagentLink.parentTraceId;
+								rawTurn.parentSessionId = subagentLink.parentSessionId;
+								rawTurn.parentSpanId = subagentLink.parentSpanId;
+								rawTurn.traceName = subagentLink.role ? `Antigravity Subagent Turn (${subagentLink.role})` : "Antigravity Subagent Turn";
+							}
+							const enriched = await runEnricherPipeline(rawTurn, {
+								config: itemConfig,
+								pluginDataDir,
+								pluginVersion: options.pluginVersion,
+								hookPayload: item.hookPayload,
+								transcriptAdapter: adapter,
+								visitedConversations: /* @__PURE__ */ new Set([item.conversationId])
+							});
+							if (itemConfig.environment) enriched.metadata["ag.environment"] = itemConfig.environment;
+							const redacted = redactor.redactTurn(enriched);
+							const outcome = await exporter.exportTurn(redacted);
+							if (!outcome.ok) {
+								allOk = false;
+								const errMsg = outcome.errorMessage ?? "Export failed";
+								health.log("ERROR", `Export failed for ${item.conversationId}: ${errMsg}`);
+								health.recordFailure(errMsg, outcome.statusCode, outcome.authError);
+								if (outcome.authError) {
+									summary.authPaused = true;
+									queue.markRetry(item, itemConfig.queue.backoff_seconds, errMsg, outcome.statusCode);
+									summary.retried++;
+								} else if (outcome.badPayload) {
+									queue.moveToDlq(item, errMsg);
+									summary.dlq++;
+								} else {
+									queue.markRetry(item, itemConfig.queue.backoff_seconds, errMsg, outcome.statusCode);
+									summary.retried++;
+								}
+								break;
+							}
+							recordSubagentLinks(enriched, stateStore);
+						}
+						if (allOk) {
+							stateStore.saveState({
+								...convState,
+								lastStepIndex: parsed.lastValidStepIndex
+							});
+							queue.remove(item.conversationId);
+							health.recordSuccess();
+							summary.succeeded++;
+						}
+					});
+				}
+			} finally {
+				await exporter.shutdown();
 			}
-		} finally {
-			await exporter.shutdown();
+		}, {
+			timeoutMs: 3e4,
+			staleTtlMs: 12e4
+		});
+	} catch (err) {
+		if (err instanceof Error && err.message.startsWith("Timed out acquiring lock:")) {
+			health.log("WARN", "Another worker is already draining; exiting cleanly.");
+			return summary;
 		}
-	}, {
-		timeoutMs: 1e4,
-		staleTtlMs: 12e4
-	});
+		throw err;
+	}
 	return summary;
 }
 function readPluginVersion(pluginRoot) {
-	try {
-		const root = pluginRoot || path$1.resolve(import.meta.dirname, "..", "..");
-		const pkgPath = path$1.join(root, "plugin.json");
+	const selfDir = path$1.dirname(fileURLToPath(import.meta.url));
+	const candidates = pluginRoot ? [pluginRoot] : [path$1.resolve(selfDir, ".."), path$1.resolve(selfDir, "..", "..")];
+	for (const dir of candidates) try {
+		const pkgPath = path$1.join(dir, "plugin.json");
 		if (fs$1.existsSync(pkgPath)) {
 			const parsed = JSON.parse(fs$1.readFileSync(pkgPath, "utf8"));
 			if (parsed.version) return parsed.version;
@@ -61407,7 +61440,8 @@ async function runDoctor(args) {
 	const queue = new DeliveryQueue(pluginDataDir);
 	const queueItems = queue.listItems();
 	const dlqItems = queue.listDlq();
-	const pluginVersion = readPluginVersion();
+	const pluginRoot = path$1.resolve(path$1.dirname(getBundlePath()), "..");
+	const pluginVersion = readPluginVersion(pluginRoot);
 	let replayedCount = 0;
 	if (shouldReplay) replayedCount = queue.replayDlq();
 	let drainSummary;

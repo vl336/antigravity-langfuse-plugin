@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { AntigravityTranscriptAdapter } from '../adapter/antigravity-transcript.js';
 import {
   hasValidCredentials,
@@ -54,7 +55,11 @@ export function handleHookPayload(
     env: options.env,
   });
 
-  if (!config.enabled || !hasValidCredentials(config) || isWorkspaceExcluded(config, wsDir)) {
+  if (
+    !config.enabled ||
+    (!config.dry_run && !hasValidCredentials(config)) ||
+    isWorkspaceExcluded(config, wsDir)
+  ) {
     return {};
   }
 
@@ -184,7 +189,7 @@ export async function runWorker(options: WorkerOptions): Promise<WorkerSummary> 
     authPaused: false,
   };
 
-  if (!config.enabled || !hasValidCredentials(config)) {
+  if (!config.enabled || (!config.dry_run && !hasValidCredentials(config))) {
     return summary;
   }
 
@@ -198,9 +203,10 @@ export async function runWorker(options: WorkerOptions): Promise<WorkerSummary> 
   const locksDir = path.join(pluginDataDir, 'locks');
   const drainLockPath = path.join(locksDir, 'drain.lock');
 
-  await withFileLock(
-    drainLockPath,
-    async () => {
+  try {
+    await withFileLock(
+      drainLockPath,
+      async () => {
       const queue = new DeliveryQueue(pluginDataDir);
       queue.enforceQueueQuota(config.queue.max_age_days, config.queue.max_bytes);
 
@@ -285,6 +291,9 @@ export async function runWorker(options: WorkerOptions): Promise<WorkerSummary> 
                 transcriptAdapter: adapter,
                 visitedConversations: new Set([item.conversationId]),
               });
+              if (itemConfig.environment) {
+                enriched.metadata['ag.environment'] = itemConfig.environment;
+              }
 
               const redacted = redactor.redactTurn(enriched);
               const outcome = await exporter.exportTurn(redacted);
@@ -337,22 +346,35 @@ export async function runWorker(options: WorkerOptions): Promise<WorkerSummary> 
         await exporter.shutdown();
       }
     },
-    { timeoutMs: 10_000, staleTtlMs: 120_000 },
+    { timeoutMs: 30_000, staleTtlMs: 120_000 },
   );
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Timed out acquiring lock:')) {
+      health.log('WARN', 'Another worker is already draining; exiting cleanly.');
+      return summary;
+    }
+    throw err;
+  }
 
   return summary;
 }
 
 export function readPluginVersion(pluginRoot?: string): string {
-  try {
-    const root = pluginRoot || path.resolve(import.meta.dirname, '..', '..');
-    const pkgPath = path.join(root, 'plugin.json');
-    if (fs.existsSync(pkgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-      if (parsed.version) return parsed.version;
+  const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = pluginRoot
+    ? [pluginRoot]
+    : [path.resolve(selfDir, '..'), path.resolve(selfDir, '..', '..')];
+
+  for (const dir of candidates) {
+    try {
+      const pkgPath = path.join(dir, 'plugin.json');
+      if (fs.existsSync(pkgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+        if (parsed.version) return parsed.version;
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   return '0.1.0';
 }

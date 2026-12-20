@@ -20,18 +20,41 @@ export interface CapturedExportResult {
 }
 
 export class CheckedSpanExporter implements SpanExporter {
-  private lastResult: CapturedExportResult | null = null;
+  private results: CapturedExportResult[] = [];
 
   constructor(private readonly inner: SpanExporter) {}
 
   resetLastResult(): void {
-    this.lastResult = null;
+    this.results = [];
   }
 
   consumeLastResult(): CapturedExportResult | null {
-    const res = this.lastResult;
-    this.lastResult = null;
-    return res;
+    if (this.results.length === 0) return null;
+    const batch = this.results;
+    this.results = [];
+
+    const totalSpans = batch.reduce((sum, r) => sum + r.spanCount, 0);
+    const failures = batch.filter((r) => r.code !== ExportResultCode.SUCCESS);
+    if (failures.length === 0) {
+      return {
+        code: ExportResultCode.SUCCESS,
+        statusCode: 200,
+        spanCount: totalSpans,
+      };
+    }
+
+    // Prioritize auth errors (401/403) > bad payload (400/422) > retryable
+    const prioritized =
+      failures.find((f) => f.statusCode === 401 || f.statusCode === 403) ??
+      failures.find((f) => f.statusCode === 400 || f.statusCode === 422) ??
+      failures[0]!;
+
+    return {
+      code: ExportResultCode.FAILED,
+      statusCode: prioritized.statusCode,
+      errorMessage: prioritized.errorMessage,
+      spanCount: totalSpans,
+    };
   }
 
   export(spans: ReadableSpan[], resultCallback: (result: ExportResult) => void): void {
@@ -44,17 +67,17 @@ export class CheckedSpanExporter implements SpanExporter {
         } else if (typeof errObj.statusCode === 'number') {
           statusCode = errObj.statusCode;
         } else if (typeof errObj.message === 'string') {
-          const m = /\b(400|401|403|404|429|500|502|503|504)\b/.exec(errObj.message);
+          const m = /\b(400|401|403|404|422|429|500|502|503|504)\b/.exec(errObj.message);
           if (m?.[1]) statusCode = Number.parseInt(m[1], 10);
         }
       }
 
-      this.lastResult = {
+      this.results.push({
         code: result.code,
         statusCode: result.code === ExportResultCode.SUCCESS ? 200 : statusCode,
         errorMessage: result.error?.message,
         spanCount: spans.length,
-      };
+      });
       resultCallback(result);
     });
   }
@@ -133,7 +156,7 @@ export function createOtelRuntime(options: {
       headers: {
         Authorization: `Basic ${auth}`,
       },
-      timeoutMillis: 15_000,
+      timeoutMillis: 10_000,
     });
 
   const checkedExporter = new CheckedSpanExporter(innerExporter);

@@ -180,16 +180,24 @@ function extractUsage(step: RawTranscriptStep): TokenUsage | undefined {
 
 function isSkillDocRead(toolName: string, args?: Record<string, unknown>): boolean {
   if (toolName !== 'read_file' && toolName !== 'view_file') return false;
-  const p = typeof args?.Path === 'string' ? args.Path : typeof args?.path === 'string' ? args.path : '';
+  const p =
+    typeof args?.Path === 'string'
+      ? args.Path
+      : typeof args?.path === 'string'
+        ? args.path
+        : typeof args?.AbsolutePath === 'string'
+          ? args.AbsolutePath
+          : typeof args?.file_path === 'string'
+            ? args.file_path
+            : '';
   return p.replace(/\\/g, '/').toLowerCase().endsWith('/skill.md');
 }
 
 async function readTranscriptSteps(
   filePath: string,
-  afterStepIndex: number,
 ): Promise<{ steps: RawTranscriptStep[]; lastValidStepIndex: number }> {
   const steps: RawTranscriptStep[] = [];
-  let lastValidStepIndex = afterStepIndex;
+  let lastValidStepIndex = -1;
 
   const stream = fs.createReadStream(filePath, { encoding: 'utf8' });
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -214,9 +222,7 @@ async function readTranscriptSteps(
     if (step.step_index > lastValidStepIndex) {
       lastValidStepIndex = step.step_index;
     }
-    if (step.step_index > afterStepIndex) {
-      steps.push(step);
-    }
+    steps.push(step);
   }
 
   steps.sort((a, b) => (a.step_index ?? 0) - (b.step_index ?? 0));
@@ -503,9 +509,10 @@ export class AntigravityTranscriptAdapter implements TranscriptAdapter {
       return { turns: [], lastValidStepIndex: afterStepIndex, resolvedTranscriptPath: undefined };
     }
 
-    const { steps, lastValidStepIndex } = await readTranscriptSteps(resolvedPath, afterStepIndex);
+    const { steps, lastValidStepIndex } = await readTranscriptSteps(resolvedPath);
+    const newSteps = steps.filter((s) => (s.step_index ?? -1) > afterStepIndex);
 
-    if (steps.length === 0) {
+    if (newSteps.length === 0) {
       if (
         hookPayload.terminationReason === 'USER_CANCELED' ||
         hookPayload.terminationReason === 'ERROR'
@@ -519,25 +526,30 @@ export class AntigravityTranscriptAdapter implements TranscriptAdapter {
         );
         return {
           turns: [canceledTurn],
-          lastValidStepIndex,
+          lastValidStepIndex: Math.max(afterStepIndex, lastValidStepIndex),
           resolvedTranscriptPath: resolvedPath,
         };
       }
       return {
         turns: [],
-        lastValidStepIndex,
+        lastValidStepIndex: Math.max(afterStepIndex, lastValidStepIndex),
         resolvedTranscriptPath: resolvedPath,
       };
     }
 
-    const groups = groupStepsIntoTurns(steps, Math.max(0, afterStepIndex + 1));
-    const turns = groups.map((g) =>
+    // Group all steps into full turns so continued turns preserve their original USER_INPUT,
+    // turnStartStep (deterministic traceId), ChatML history, and FIFO tool_calls matching.
+    const allGroups = groupStepsIntoTurns(steps, 0);
+    const activeGroups = allGroups.filter((g) =>
+      g.steps.some((s) => (s.step_index ?? -1) > afterStepIndex),
+    );
+    const turns = activeGroups.map((g) =>
       buildCanonicalTurn(g.turnStartStep, g.steps, hookPayload, resolvedPath, config),
     );
 
     return {
       turns,
-      lastValidStepIndex,
+      lastValidStepIndex: Math.max(afterStepIndex, lastValidStepIndex),
       resolvedTranscriptPath: resolvedPath,
     };
   }

@@ -24,7 +24,11 @@ export class SkillsEnricher implements Enricher {
           ? tc.args.Path
           : typeof tc.args?.path === 'string'
             ? tc.args.path
-            : undefined;
+            : typeof tc.args?.AbsolutePath === 'string'
+              ? tc.args.AbsolutePath
+              : typeof tc.args?.file_path === 'string'
+                ? tc.args.file_path
+                : undefined;
       if (!rawPath) continue;
 
       const skillName = extractSkillNameFromPath(rawPath);

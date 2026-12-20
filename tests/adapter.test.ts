@@ -107,6 +107,27 @@ describe('AntigravityTranscriptAdapter', () => {
     expect(result.turns[0]?.terminationReason).toBe('USER_CANCELED');
   });
 
+  it('preserves original turnStartStep and USER_INPUT on continuation (afterStepIndex >= 0)', async () => {
+    const adapter = new AntigravityTranscriptAdapter();
+    const config = ConfigSchema.parse({});
+
+    const result = await adapter.parseTurns(
+      {
+        conversationId: 'conv-cont',
+        transcriptPath: path.join(FIXTURES, 'parallel-tools.jsonl'),
+      },
+      2,
+      config,
+    );
+
+    expect(result.lastValidStepIndex).toBe(7);
+    expect(result.turns).toHaveLength(1);
+    expect(result.turns[0]?.turnStartStep).toBe(0);
+    expect(result.turns[0]?.userInput).toBe('Check git status and read skill');
+    expect(result.turns[0]?.toolCalls[1]?.name).toBe('read_file');
+    expect(result.turns[0]?.toolCalls[2]?.name).toBe('call_mcp_tool');
+  });
+
   it('bounds ChatML conversation history to maxHistoryChars', () => {
     const msgs = [
       { role: 'user' as const, content: 'A'.repeat(200) },
